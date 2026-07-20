@@ -203,6 +203,38 @@ func TestScanDiskUsage_AggregatesAndCategorizes(t *testing.T) {
 	}
 }
 
+func TestScanDiskUsage_CodexSandboxBinOnlyAtManagedPath(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	wsID := "33333333-3333-3333-3333-333333333333"
+	taskDir := filepath.Join(root, wsID, "dddddddd")
+	writeFile(t, filepath.Join(taskDir, "codex-home/.sandbox-bin/codex.exe"), 4096)
+	writeFile(t, filepath.Join(taskDir, "codex-home/config.toml"), 100)
+	writeFile(t, filepath.Join(taskDir, "workdir/.sandbox-bin/keep.exe"), 2048)
+
+	report, err := ScanDiskUsage(root, []string{".sandbox-bin"})
+	if err != nil {
+		t.Fatalf("ScanDiskUsage: %v", err)
+	}
+	if len(report.Tasks) != 1 {
+		t.Fatalf("expected 1 task, got %d", len(report.Tasks))
+	}
+	usage := report.Tasks[0]
+	if usage.SizeBytes != 4096+100+2048 {
+		t.Errorf("size_bytes = %d, want %d", usage.SizeBytes, 4096+100+2048)
+	}
+	if usage.ArtifactSizeBytes != 4096 {
+		t.Errorf("artifact_size_bytes = %d, want 4096", usage.ArtifactSizeBytes)
+	}
+	if report.TotalArtifactSizeBytes != 4096 {
+		t.Errorf("total_artifact_size_bytes = %d, want 4096", report.TotalArtifactSizeBytes)
+	}
+	if len(report.ArtifactPatterns) != 1 || report.ArtifactPatterns[0] != ".sandbox-bin" {
+		t.Errorf("artifact_patterns = %v, want [.sandbox-bin]", report.ArtifactPatterns)
+	}
+}
+
 // TestScanDiskUsage_EmptyWorkspaceArtifactRatio guards the total=0 edge:
 // a workspace whose tasks have no measurable bytes (or no files at all) must
 // still report ArtifactRatio=0, never NaN. The CLI table renders this column,

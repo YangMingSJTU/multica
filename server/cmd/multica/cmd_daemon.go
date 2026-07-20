@@ -72,7 +72,8 @@ var daemonDiskUsageCmd = &cobra.Command{
 		"root — the default root plus each ~/.multica/profiles/* root, including the Desktop app's dedicated\n" +
 		"`desktop-<host>` root — and prints a per-root breakdown with a combined grand total. In that mode --top\n" +
 		"applies within each root and --workspaces-root is not allowed.\n\n" +
-		"Bytes are split into total and the artifact-cleanable subset (node_modules, .next, .turbo by default,\n" +
+		"Bytes are split into total and the artifact-cleanable subset (node_modules, .next, .turbo, and\n" +
+		"codex-home/.sandbox-bin by default,\n" +
 		"overridable via MULTICA_GC_ARTIFACT_PATTERNS) so the report stays in sync with what the GC reclaims.\n" +
 		"The walk skips .git and never follows symlinks. The daemon does not need to be running.",
 	RunE: runDaemonDiskUsage,

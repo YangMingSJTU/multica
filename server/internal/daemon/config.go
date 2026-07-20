@@ -73,13 +73,16 @@ const (
 	DefaultAutoUpdateCheckInterval        = 6 * time.Hour       // how often the daemon polls GitHub for a newer CLI release
 )
 
-// DefaultGCArtifactPatterns lists basename matches that the GC loop treats as
-// regenerable build artifacts. Kept conservative: only directories that are
-// always cheap to recreate (`pnpm install`, `next build`, `turbo build`). Things
+// DefaultGCArtifactPatterns lists artifact directory names that the GC loop
+// treats as regenerable. Most entries match by basename anywhere under a task
+// root; .sandbox-bin is restricted to codex-home/.sandbox-bin so a project-owned
+// directory with the same name is never removed. Kept conservative: only
+// directories that are always cheap to recreate (`pnpm install`, `next build`,
+// `turbo build`, or the Codex Windows sandbox bootstrap) are included. Things
 // like `dist/`, `build/`, `.cache/` or `.venv/` may legitimately hold source or
 // release output in some repos and are NOT included by default — set
 // MULTICA_GC_ARTIFACT_PATTERNS to extend the list per deployment.
-var DefaultGCArtifactPatterns = []string{"node_modules", ".next", ".turbo"}
+var DefaultGCArtifactPatterns = []string{"node_modules", ".next", ".turbo", ".sandbox-bin"}
 
 // Config holds all daemon configuration.
 type Config struct {
@@ -101,7 +104,7 @@ type Config struct {
 	GCTTL                          time.Duration         // clean dirs whose issue is done/cancelled and updated_at < now()-TTL (default: 24h)
 	GCOrphanTTL                    time.Duration         // clean orphan dirs with no meta, or dirs whose issue gc-check returns 404, once they exceed this age (default: 72h). The 404 path uses the same TTL — a scoped-down token can't instantly wipe live workspaces.
 	GCArtifactTTL                  time.Duration         // when a task has been completed for at least this long but its issue is still open, drop regenerable artifacts (default: 12h, set 0 to disable)
-	GCArtifactPatterns             []string              // basename patterns whose subtrees are removed during artifact cleanup (default: node_modules, .next, .turbo)
+	GCArtifactPatterns             []string              // artifact directory names removed during artifact cleanup; .sandbox-bin is restricted to codex-home/.sandbox-bin (default: node_modules, .next, .turbo, .sandbox-bin)
 	GCCodexSessionTTL              time.Duration         // reclaim a per-issue Codex session store (~/.codex/multica-sessions/<agent>/<issue>) untouched for at least this long, so a done/abandoned issue's conversation history does not accumulate forever (default: 14d, set 0 to disable)
 	AutoUpdateEnabled              bool                  // periodically check for a newer CLI release and self-update when idle (default: true on Multica Cloud, false on self-host)
 	AutoUpdateCheckInterval        time.Duration         // how often the auto-update loop polls for a new release (default: 6h)

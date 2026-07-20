@@ -32,7 +32,7 @@ func newGCTestDaemon(t *testing.T, handler http.Handler) *Daemon {
 		GCTTL:              5 * 24 * time.Hour,
 		GCOrphanTTL:        30 * 24 * time.Hour,
 		GCArtifactTTL:      12 * time.Hour,
-		GCArtifactPatterns: []string{"node_modules", ".next", ".turbo"},
+		GCArtifactPatterns: []string{"node_modules", ".next", ".turbo", ".sandbox-bin"},
 	}
 	d := New(cfg, slog.Default())
 	d.client = NewClient(srv.URL)
@@ -691,6 +691,56 @@ func TestCleanTaskArtifacts_RemovesOnlyMatchedDirs(t *testing.T) {
 	} {
 		if _, err := os.Stat(filepath.Join(taskDir, rel)); !os.IsNotExist(err) {
 			t.Errorf("expected %s to be removed, stat err=%v", rel, err)
+		}
+	}
+}
+
+func TestCleanTaskArtifacts_CodexSandboxBinOnlyAtManagedPath(t *testing.T) {
+	t.Parallel()
+
+	d := newGCTestDaemon(t, http.NewServeMux())
+	taskDir := t.TempDir()
+
+	write := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(taskDir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("codex-home/.sandbox-bin/codex.exe", "regenerable sandbox binary")
+	write("codex-home/config.toml", "model = \"gpt-5\"")
+	write("workdir/repo/.sandbox-bin/keep.exe", "project-owned")
+	write("logs/task.log", "audit log")
+	write("output/result.txt", "done")
+	write(".gc_meta.json", `{"issue_id":"x"}`)
+
+	removed, bytes, perPattern := d.cleanTaskArtifacts(taskDir, []string{".sandbox-bin"})
+	if removed != 1 {
+		t.Fatalf("expected 1 sandbox directory removed, got %d", removed)
+	}
+	if bytes != int64(len("regenerable sandbox binary")) {
+		t.Fatalf("reclaimed bytes = %d, want %d", bytes, len("regenerable sandbox binary"))
+	}
+	if perPattern[".sandbox-bin"] != 1 {
+		t.Fatalf("unexpected per-pattern counts: %+v", perPattern)
+	}
+	if _, err := os.Stat(filepath.Join(taskDir, "codex-home", ".sandbox-bin")); !os.IsNotExist(err) {
+		t.Fatalf("expected managed sandbox directory removed, stat err=%v", err)
+	}
+	for _, rel := range []string{
+		"codex-home/config.toml",
+		"workdir/repo/.sandbox-bin/keep.exe",
+		"logs/task.log",
+		"output/result.txt",
+		".gc_meta.json",
+	} {
+		if _, err := os.Stat(filepath.Join(taskDir, rel)); err != nil {
+			t.Errorf("expected %s to be preserved, got %v", rel, err)
 		}
 	}
 }
@@ -1515,15 +1565,38 @@ func TestShouldCleanTaskDir_LocalDirectoryNeverClean(t *testing.T) {
 		CompletedAt:    time.Now().Add(-30 * 24 * time.Hour),
 		LocalDirectory: true,
 	})
+	for rel, content := range map[string]string{
+		"codex-home/.sandbox-bin/codex.exe": "regenerable",
+		"logs/task.log":                     "audit log",
+		"output/result.txt":                 "done",
+	} {
+		path := filepath.Join(taskDir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	got := d.shouldCleanTaskDir(context.Background(), taskDir)
-	if got == gcActionClean {
-		t.Fatalf("expected local_directory task to never return gcActionClean, got gcActionClean")
+	if got != gcActionCleanArtifacts {
+		t.Fatalf("expected artifact cleanup for local_directory done issue, got %d", got)
 	}
-	// Either skip (no patterns configured) or artifact cleanup is OK —
-	// what matters is that gcActionClean never fires for local_directory.
-	if got != gcActionCleanArtifacts && got != gcActionSkip {
-		t.Fatalf("unexpected action for local_directory done issue: %d", got)
+	stats := &gcStats{byPattern: map[string]int{}}
+	if cleaned := d.applyGCAction(taskDir, got, stats); cleaned != 0 {
+		t.Fatalf("local_directory task root should be preserved, cleaned=%d", cleaned)
+	}
+	if stats.artifactRemoved != 1 || stats.byPattern[".sandbox-bin"] != 1 {
+		t.Fatalf("expected sandbox artifact reclaimed, stats=%+v", stats)
+	}
+	if _, err := os.Stat(filepath.Join(taskDir, "codex-home", ".sandbox-bin")); !os.IsNotExist(err) {
+		t.Fatalf("expected managed sandbox directory removed, stat err=%v", err)
+	}
+	for _, rel := range []string{"logs/task.log", "output/result.txt", ".gc_meta.json"} {
+		if _, err := os.Stat(filepath.Join(taskDir, rel)); err != nil {
+			t.Errorf("expected %s to be preserved, got %v", rel, err)
+		}
 	}
 }
 

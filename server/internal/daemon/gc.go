@@ -576,11 +576,13 @@ func (d *Daemon) cleanTaskDir(taskDir string) {
 	}
 }
 
-// cleanTaskArtifacts walks taskDir and deletes every directory whose basename
-// matches one of patterns. Returns (removedCount, bytesReclaimed, perPattern).
+// cleanTaskArtifacts walks taskDir and deletes every directory that matches one
+// of patterns. Most patterns match by basename; .sandbox-bin is restricted to
+// codex-home/.sandbox-bin. Returns (removedCount, bytesReclaimed, perPattern).
 //
 // Safety contract:
 //   - patterns are basename-only; entries with a path separator are dropped.
+//   - .sandbox-bin only matches codex-home/.sandbox-bin, never a project path.
 //   - .git subtrees are never descended into, so the agent's git history stays
 //     intact even if a pattern would otherwise match.
 //   - symlinks are skipped entirely — neither the link nor its target is
@@ -634,13 +636,14 @@ func (d *Daemon) cleanTaskArtifacts(taskDir string, patterns []string) (removed 
 		if info.Mode()&os.ModeSymlink != 0 {
 			return filepath.SkipDir
 		}
-		if _, ok := patternSet[entry.Name()]; !ok {
-			return nil
-		}
 		// Containment check: target must remain inside taskDir.
 		rel, relErr := filepath.Rel(absRoot, path)
 		if relErr != nil || rel == "" || rel == "." || strings.HasPrefix(rel, "..") {
 			return filepath.SkipDir
+		}
+		pattern, ok := matchArtifactPattern(rel, entry.Name(), patternSet)
+		if !ok {
+			return nil
 		}
 		size := dirSize(path)
 		if rmErr := os.RemoveAll(path); rmErr != nil {
@@ -649,7 +652,7 @@ func (d *Daemon) cleanTaskArtifacts(taskDir string, patterns []string) (removed 
 		}
 		removed++
 		bytes += size
-		perPattern[entry.Name()]++
+		perPattern[pattern]++
 		d.logger.Info("gc: artifact removed", "path", path, "bytes", size)
 		// Don't descend into the now-deleted subtree.
 		return filepath.SkipDir
@@ -658,6 +661,29 @@ func (d *Daemon) cleanTaskArtifacts(taskDir string, patterns []string) (removed 
 		d.logger.Warn("gc: artifact walk failed", "dir", taskDir, "error", walkErr)
 	}
 	return
+}
+
+const (
+	codexSandboxArtifactPattern = ".sandbox-bin"
+	codexSandboxArtifactPath    = "codex-home/.sandbox-bin"
+)
+
+// matchArtifactPattern applies the shared path policy used by both cleanup and
+// disk-usage accounting. Build artifacts keep their existing basename
+// semantics, while Codex's sandbox bootstrap is only safe to reclaim from the
+// daemon-owned per-task CODEX_HOME.
+func matchArtifactPattern(relPath, entryName string, patternSet map[string]struct{}) (string, bool) {
+	if _, ok := patternSet[entryName]; !ok {
+		return "", false
+	}
+	if entryName != codexSandboxArtifactPattern {
+		return entryName, true
+	}
+	relPath = filepath.ToSlash(filepath.Clean(relPath))
+	if relPath != codexSandboxArtifactPath {
+		return "", false
+	}
+	return entryName, true
 }
 
 // dirSize returns the total size of all regular files under root, in bytes.
